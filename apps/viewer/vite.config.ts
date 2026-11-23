@@ -1,6 +1,8 @@
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 
+const apiProxyTarget = `http://127.0.0.1:${process.env.EM_API_PORT ?? '5198'}`
+
 export default defineConfig({
   plugins: [react()],
   optimizeDeps: {
@@ -17,7 +19,7 @@ export default defineConfig({
       allow: ['../..'],
     },
     proxy: {
-      '/api': 'http://localhost:5198',
+      '/api': apiProxyTarget,
     },
   },
 })

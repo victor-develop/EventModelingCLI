@@ -20,3 +20,17 @@ npm run test:cli
 ```
 
 The CLI package exposes the `em` executable. The viewer is a separate local workspace application and consumes the CLI's public viewer-contract API.
+
+## Run the hotel booking example
+
+```bash
+npm run up:example
+```
+
+The command creates a temporary hotel-booking workspace, starts the CLI API and viewer, and prints a compare-mode URL for the open booking-confirmation draft. Press `Ctrl+C` to stop both services and remove the temporary workspace.
+
+If the default ports are occupied:
+
+```bash
+EM_API_PORT=5298 EM_VIEWER_PORT=5273 npm run up:example
+```

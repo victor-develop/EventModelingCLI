@@ -8,10 +8,13 @@ From the repository root:
 
 ```bash
 npm ci
-npm run build --workspace apps/viewer
-npm run dev --workspace apps/viewer
+npm run up:example
 ```
 
-Start the CLI server separately with `em serve`; Vite proxies `/api` requests to the local CLI server on port `5198`.
+This starts the CLI API and viewer together with the hotel-booking example. The viewer proxies `/api` requests to the CLI API on port `5198` by default. To override both ports:
+
+```bash
+EM_API_PORT=5298 EM_VIEWER_PORT=5273 npm run up:example
+```
 
 The viewer consumes the CLI's public `event-modeling-spec-cli/viewer-contract` and related package subpaths. It is not published as an npm package.

@@ -10,6 +10,7 @@
   ],
   "scripts": {
     "build": "npm run build --workspace packages/cli && npm run build --workspace apps/viewer",
+    "up:example": "node scripts/dev-example.mjs",
     "test": "npm run test:cli && npm run test:viewer && npm run test:integration",
     "test:cli": "npm run test --workspace packages/cli -- --runInBand",
     "test:viewer": "npm run test:run --workspace apps/viewer",

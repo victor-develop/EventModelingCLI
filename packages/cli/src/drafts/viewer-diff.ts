@@ -67,13 +67,20 @@ function withBaseTargets(
   baseSnapshot: ModelSnapshot,
   afterSnapshot: ModelSnapshot,
 ): ViewerDiffChange[] {
-  const { renamedFrom, edgeIdFrom } = alignBaseToAfter(
+  const { base, renamedFrom, edgeIdFrom } = alignBaseToAfter(
     normalizeModelSnapshot(baseSnapshot),
     normalizeModelSnapshot(afterSnapshot),
   );
+  const existing = new Set(base.nodes.map(node => node.canonicalId));
+  const oldNames = new Set(baseSnapshot.nodes.map(node => node.canonicalId));
+  const baseName = (name: string): string | undefined => {
+    if (existing.has(name)) return renamedFrom.get(name) ?? name;
+    // A new node may reuse a name that means another node in the base graph.
+    return oldNames.has(name) ? undefined : name;
+  };
   return changes.map(change => ({
     ...change,
-    targetNodeId: change.targetNodeId && (renamedFrom.get(change.targetNodeId) ?? change.targetNodeId),
+    targetNodeId: change.targetNodeId && baseName(change.targetNodeId),
     targetEdgeId: change.targetEdgeId && (edgeIdFrom.get(change.targetEdgeId) ?? change.targetEdgeId),
   }));
 }
@@ -97,9 +104,8 @@ export function buildViewerDiffChanges(
   const diff = diffModelSnapshots(baseSnapshot, afterSnapshot);
   const baseNodes = new Map(baseSnapshot.nodes.map(node => [node.canonicalId, node]));
   const afterNodes = new Map(afterSnapshot.nodes.map(node => [node.canonicalId, node]));
-  const baseEdges = new Map(baseSnapshot.edges.map(edge => [edge.id, edge]));
-  const afterEdges = new Map(afterSnapshot.edges.map(edge => [edge.id, edge]));
-  const labels = new Map([...baseSnapshot.nodes, ...afterSnapshot.nodes].flatMap(node => [
+  const alignedBase = alignBaseToAfter(normalizeModelSnapshot(baseSnapshot), normalizeModelSnapshot(afterSnapshot)).base;
+  const labels = new Map([...alignedBase.nodes, ...afterSnapshot.nodes].flatMap(node => [
     [node.id, node.displayName],
     [node.canonicalId, node.displayName],
   ] as const));
@@ -107,7 +113,7 @@ export function buildViewerDiffChanges(
 
   return [
     ...diff.nodes.map(change => nodeChange(change, baseNodes, afterNodes)),
-    ...diff.edges.map(change => edgeChange(change, baseEdges, afterEdges, nodeLabel)),
+    ...diff.edges.map(change => edgeChange(change, nodeLabel)),
     ...diff.commandSchemas.map(change => schemaChange(change, 'command', 'command')),
     ...diff.eventSchemas.map(change => schemaChange(change, 'event', 'event')),
     ...diff.viewModelSchemas.map(change => schemaChange(change, 'viewModel', 'view model')),
@@ -136,11 +142,9 @@ function nodeChange(
 
 function edgeChange(
   change: SnapshotEntityDiff,
-  baseEdges: Map<string, Edge>,
-  afterEdges: Map<string, Edge>,
   nodeLabel: (ref: string) => string,
 ): ViewerDiffChange {
-  const edge = afterEdges.get(change.id) ?? baseEdges.get(change.id);
+  const edge = (change.after ?? change.before) as Edge | undefined;
   const label = edge ? `${nodeLabel(edge.fromNodeId)} → ${nodeLabel(edge.toNodeId)}` : change.id;
   return withDiffDetails(change, {
     id: `edge:${change.id}`,

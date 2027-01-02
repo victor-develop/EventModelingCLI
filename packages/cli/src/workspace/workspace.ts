@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import {
   Node, Edge, ProjectManifest, Revision, Draft, Proposal,
   CommandSchema, EventSchema, ViewModelSchema, ContextState,
@@ -267,13 +268,16 @@ export class Workspace {
    * Replace sequential and duplicated ids. Without `apply` nothing is written.
    * Nodes go last, so an interrupted run can still resolve old references.
    */
-  migrateIds(apply: boolean): IdMigrationPlan {
+  migrateIds(apply: boolean): IdMigrationPlan & { ambiguousFiles: string[] } {
     const dir = this.getProjectDir();
     if (!dir) throw new Error('No active project');
     const load = <T>(subdir: string): Array<{ file: string; entity: T }> => (
-      listYamlFiles(projectDirectoryPath(dir, subdir)).flatMap((file) => {
+      listYamlFiles(projectDirectoryPath(dir, subdir)).map((file) => {
         const entity = readYamlFile<T>(file);
-        return entity === null ? [] : [{ file, entity }];
+        if (!entity || typeof entity !== 'object') {
+          throw new WorkspaceLayoutError('WORKSPACE_FILE_INVALID', `File is empty or not a YAML object: ${path.relative(dir, file)}`, file);
+        }
+        return { file, entity };
       })
     );
     const nodes = load<Node>('nodes');
@@ -284,6 +288,16 @@ export class Workspace {
     const entitiesOf = <T>(items: Array<{ entity: T }>): T[] => items.map(item => item.entity);
     const commandSchemas = schemas.filter((item): item is { file: string; entity: CommandSchema } => hasStringProperty(item.entity, 'commandNodeId'));
     const eventSchemas = schemas.filter((item): item is { file: string; entity: EventSchema } => hasStringProperty(item.entity, 'eventNodeId'));
+    const names = new Set<string>();
+    for (const { file, entity } of nodes) {
+      if (names.has(entity.canonicalId)) {
+        throw new WorkspaceLayoutError('DUPLICATE_CANONICAL_ID', `Two node files use the canonical id "${entity.canonicalId}". Keep one of them, then run again`, file);
+      }
+      names.add(entity.canonicalId);
+    }
+    const misfiled = new Set<{ id: string }>([...edges, ...proposals]
+      .filter(({ file, entity }) => path.basename(file) !== `${entity.id}.yaml`)
+      .map(({ entity }) => entity));
     const plan = planIdMigration({
       nodes: entitiesOf(nodes),
       edges: entitiesOf(edges),
@@ -291,27 +305,38 @@ export class Workspace {
       eventSchemas: entitiesOf(eventSchemas),
       viewModelSchemas: entitiesOf(viewModelSchemas),
       proposals: entitiesOf(proposals),
-    });
-    if (!apply || plan.changes.length === 0 || plan.ambiguousRefs.length > 0) return plan;
+    }, entity => misfiled.has(entity));
+    const ambiguousFiles = [...nodes, ...edges, ...proposals, ...viewModelSchemas, ...schemas]
+      .filter(({ entity }) => {
+        const text = JSON.stringify({ ...entity, id: undefined });
+        return plan.ambiguousRefs.some(id => text.includes(JSON.stringify(id)));
+      })
+      .map(({ file }) => path.relative(dir, file));
+    const result = { ...plan, ambiguousFiles };
+    if (!apply || plan.ambiguousRefs.length > 0) return result;
 
     const write = <T>(
       before: Array<{ file: string; entity: T }>,
       after: T[],
       newFileFor: (before: T, after: T) => string | null = () => null,
-    ): void => before.forEach(({ file, entity }, index) => {
-      const next = after[index]!;
-      const newFile = newFileFor(entity, next) ?? file;
-      if (newFile === file && JSON.stringify(entity) === JSON.stringify(next)) return;
-      writeYamlFile(newFile, next);
-      if (newFile !== file) deleteFile(file);
-    });
+    ): void => {
+      const targets = new Set<string>();
+      before.forEach(({ file, entity }, index) => {
+        const next = after[index]!;
+        const target = newFileFor(entity, next) ?? file;
+        targets.add(target);
+        if (target !== file || !isDeepStrictEqual(entity, next)) writeYamlFile(target, next);
+      });
+      // Remove old files only once everything is written, and never one just written.
+      for (const { file } of before) if (!targets.has(file)) deleteFile(file);
+    };
     write(edges, plan.model.edges, (old, next) => (old.id === next.id ? null : edgePath(dir, next.id)));
     write(proposals, plan.model.proposals, (old, next) => (old.id === next.id ? null : proposalPath(dir, next.id)));
     write(viewModelSchemas, plan.model.viewModelSchemas);
     write(commandSchemas, plan.model.commandSchemas);
     write(eventSchemas, plan.model.eventSchemas);
     write(nodes, plan.model.nodes);
-    return plan;
+    return result;
   }
 
   saveNode(node: Node): void {

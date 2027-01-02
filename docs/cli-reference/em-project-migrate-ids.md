@@ -17,10 +17,12 @@ Without `--apply`, the command only lists what would change.
 ### Behavior
 
 - References to nodes by id are updated. Canonical ids and hand-written unique ids do not change.
-- New ids are derived from the old entity, so migrating two branches separately gives both the same ids.
+- New ids are derived from the old entity, so anything that is the same on two branches gets the same id on both. A node renamed or a link repointed on one branch gets a different id there. To avoid conflicts, migrate the main branch, merge it into the other branches, then run the command on each.
+- References left over from an unmigrated branch are repaired when the node can be identified; the rest are listed as a warning.
 - An interrupted run is completed by running the command again.
 - Submitted drafts and revisions are history and keep the old ids.
-- `DRAFT_OPEN`: submit the open draft first. Duplicate ids do not block `em submit`.
+- `DRAFT_OPEN`: submit the open draft first, including one that arrived by merging a branch. Duplicate ids do not block `em submit`.
+- `WORKSPACE_FILE_INVALID`, `DUPLICATE_CANONICAL_ID`: nothing was written. Fix the file named in the error, then run again.
 - `AMBIGUOUS_NODE_ID`: several nodes share an id that something refers to. Change those references to the canonical id, then run again.
 
 ### Expected `data`
@@ -29,6 +31,7 @@ Without `--apply`, the command only lists what would change.
 {
   "applied": false,
   "changeCount": 1,
+  "updatedRefCount": 0,
   "changes": [
     {
       "entityType": "node",

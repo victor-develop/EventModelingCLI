@@ -12,7 +12,9 @@ export type WorkspaceLayoutErrorCode =
   | 'WORKSPACE_CONTEXT_INVALID'
   | 'WORKSPACE_CACHE_UNAVAILABLE'
   | 'WORKSPACE_ALREADY_EXISTS'
-  | 'WORKSPACE_MIGRATION_CONFLICT';
+  | 'WORKSPACE_MIGRATION_CONFLICT'
+  | 'WORKSPACE_FILE_INVALID'
+  | 'DUPLICATE_CANONICAL_ID';
 
 export class WorkspaceLayoutError extends Error {
   constructor(

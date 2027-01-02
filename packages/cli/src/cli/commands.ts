@@ -227,21 +227,32 @@ export function projectMigrateIds(ws: Workspace, apply: boolean): CLIResult {
       draftId: openDraft.id,
     });
   }
-  const plan = ws.migrateIds(apply);
+  let plan: ReturnType<Workspace['migrateIds']>;
+  try {
+    plan = ws.migrateIds(apply);
+  } catch (error) {
+    if (error instanceof WorkspaceLayoutError) return workspaceLayoutErrorResult(command, error);
+    throw error;
+  }
   if (plan.ambiguousRefs.length > 0) {
     return errResult(
       command,
       'AMBIGUOUS_NODE_ID',
-      `Several nodes share an id that other files refer to: ${plan.ambiguousRefs.join(', ')}. Change those references to the canonical id, then run again`,
-      { projectId, details: { nodeIds: plan.ambiguousRefs } },
+      `Several nodes share an id that other files refer to: ${plan.ambiguousRefs.join(', ')}. Change those references to the canonical id in ${plan.ambiguousFiles.join(', ')}, then run again`,
+      { projectId, details: { nodeIds: plan.ambiguousRefs, files: plan.ambiguousFiles } },
     );
   }
+  const hasChanges = plan.changes.length > 0 || plan.updatedRefCount > 0;
   const result = okResult(command, {
-    applied: apply && plan.changes.length > 0,
+    applied: apply && hasChanges,
     changeCount: plan.changes.length,
+    updatedRefCount: plan.updatedRefCount,
     changes: plan.changes,
   }, { projectId });
-  if (!apply && plan.changes.length > 0) result.warnings.push('Preview only. Run again with --apply to write these changes.');
+  if (plan.unresolvedRefs.length > 0) {
+    result.warnings.push(`No node has these ids, but the model refers to them: ${plan.unresolvedRefs.join(', ')}. Replace them with canonical ids.`);
+  }
+  if (!apply && hasChanges) result.warnings.push('Preview only. Run again with --apply to write these changes.');
   return result;
 }
 

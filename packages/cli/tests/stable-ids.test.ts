@@ -98,7 +98,10 @@ describe('em project migrate-ids', () => {
       const original = fs.writeFileSync;
       let left = writes;
       const spy = jest.spyOn(require('node:fs'), 'writeFileSync').mockImplementation((...args: unknown[]) => {
-        if (left === 0) throw new Error('disk full');
+        if (left === 0) {
+          original(args[0] as string, ''); // what a full disk leaves behind
+          throw new Error('disk full');
+        }
         left -= 1;
         return (original as (...a: unknown[]) => void)(...args);
       });
@@ -124,8 +127,78 @@ describe('em project migrate-ids', () => {
     const { ws, em } = legacyProject();
     ws.saveNode(node('node_1', 'shop.cmd.cancel'));
     const before = JSON.stringify(currentModelSnapshot(ws));
-    expect(em('project', 'migrate-ids', '--apply').error).toMatchObject({ code: 'AMBIGUOUS_NODE_ID', details: { nodeIds: ['node_1'] } });
+    expect(em('project', 'migrate-ids', '--apply').error).toMatchObject({ code: 'AMBIGUOUS_NODE_ID', details: { nodeIds: ['node_1'], files: ['edges/edge_1.yaml'] } });
     expect(JSON.stringify(currentModelSnapshot(ws))).toBe(before);
+  });
+
+  test('keeps proposals that share an id and story but differ', () => {
+    const { ws, em } = legacyProject();
+    const proposal = (root: string) => ({
+      id: 'proposal_001', storyId: 's', mode: 'core', candidateRootCommandIds: [root], overrides: [],
+      resolvedSubgraph: { coreNodes: [], interfaceNodes: [], boundaryNodes: [] },
+    });
+    const dir = path.join(ws.getProjectDir()!, 'proposals');
+    writeYamlFile(path.join(dir, 'proposal_001.yaml'), proposal('a'));
+    writeYamlFile(path.join(dir, 'proposal_001-theirs.yaml'), proposal('b'));
+    expect(em('project', 'migrate-ids', '--apply').ok).toBe(true);
+    expect(ws.listProposals().map(item => item.candidateRootCommandIds[0]).sort()).toEqual(['a', 'b']);
+  });
+
+  test('finishes an interrupted run over duplicated edges', () => {
+    const files = (ws: Workspace) => path.join(ws.getProjectDir()!, 'edges');
+    const setup = (id: string) => {
+      const made = project();
+      writeYamlFile(path.join(files(made.ws), `${id}.yaml`), edge(id, 'a', 'b'));
+      writeYamlFile(path.join(files(made.ws), `${id}-theirs.yaml`), edge(id, 'a', 'b', { meta: { note: 'x' } }));
+      return made;
+    };
+    for (const id of ['edge_1', 'custom']) {
+      const expected = setup(id);
+      expected.em('project', 'migrate-ids', '--apply');
+      expect(expected.ws.listEdges()).toHaveLength(2);
+
+      const { ws, em } = setup(id);
+      let left = 1;
+      const spy = jest.spyOn(require('node:fs'), 'renameSync').mockImplementation((...args: unknown[]) => {
+        if (left === 0) throw new Error('killed');
+        left -= 1;
+        return fs.copyFileSync(args[0] as string, args[1] as string);
+      });
+      try {
+        expect(() => ws.migrateIds(true)).toThrow('killed');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(em('project', 'migrate-ids', '--apply').ok).toBe(true);
+      expect(ws.listEdges()).toEqual(expected.ws.listEdges());
+      for (const item of ws.listEdges()) expect(ws.getEdge(item.id)).toEqual(item);
+    }
+  });
+
+  test('merging an unmigrated branch keeps its edge and repairs its references', () => {
+    const { ws, em } = legacyProject();
+    em('project', 'migrate-ids', '--apply');
+    const migrated = ws.listEdges().map(item => item.id);
+    ws.saveEdge(edge('edge_1', 'node_1', 'shop.evt.paid', { meta: { note: 'branch' } }));
+    ws.saveEdge(edge('edge_3', 'node_1', 'node_99'));
+
+    const result = em('project', 'migrate-ids', '--apply');
+
+    expect(result.ok).toBe(true);
+    expect(result.warnings.join()).toContain('node_99');
+    expect(ws.listEdges()).toHaveLength(4);
+    for (const id of migrated) expect(ws.getEdge(id)!.meta).toBeUndefined();
+    const pay = ws.getNode('shop.cmd.pay')!.id;
+    expect(ws.listEdges().filter(item => item.fromNodeId === pay)).toHaveLength(3);
+  });
+
+  test('stops on an empty file or a duplicated canonical id', () => {
+    const { ws, em } = legacyProject();
+    const copy = path.join(ws.getProjectDir()!, 'nodes', 'copy.yaml');
+    fs.writeFileSync(copy, '');
+    expect(em('project', 'migrate-ids').error?.code).toBe('WORKSPACE_FILE_INVALID');
+    writeYamlFile(copy, node('node_7', 'shop.cmd.pay'));
+    expect(em('project', 'migrate-ids', '--apply').error?.code).toBe('DUPLICATE_CANONICAL_ID');
   });
 
   test('keeps edges that share an id and ends but differ in meta', () => {

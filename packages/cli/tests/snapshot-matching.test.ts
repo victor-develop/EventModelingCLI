@@ -105,6 +105,36 @@ describe('matching entities between two snapshots', () => {
     expect(buildViewerDiffChanges(model(), after).map(change => change.title)).toEqual(['a.evt.paid → a.view.order link removed']);
   });
 
+  test('a removed link is attributed to the node that had it, whatever its name is now', () => {
+    const settled = rename('a.cmd.pay', 'a.cmd.settle');
+    settled.edges = settled.edges.filter(item => item.id !== 'e1');
+    const removed = buildViewerDiffChanges(model(), settled).find(change => change.entityType === 'edge');
+    expect(removed).toMatchObject({ targetNodeId: 'a.cmd.settle', title: 'a.cmd.settle → a.evt.paid link removed' });
+
+    const base = withCharge();
+    base.nodes[0]!.displayName = 'Payer';
+    base.nodes[3]!.displayName = 'Charger';
+    const swapped: ModelSnapshot = JSON.parse(JSON.stringify(base));
+    swapped.nodes[0]!.canonicalId = 'a.cmd.charge';
+    swapped.nodes[3]!.canonicalId = 'a.cmd.pay';
+    swapped.edges.shift();
+    expect(buildViewerDiffChanges(base, swapped).find(change => change.entityType === 'edge')!.title)
+      .toBe('Payer → a.evt.paid link removed');
+  });
+
+  test('the base graph does not mark a node because a new node took its old name', () => {
+    const after = withCharge();
+    after.nodes[0]!.canonicalId = 'a.cmd.charge';
+    after.nodes[3]!.canonicalId = 'a.cmd.other';
+    after.nodes.push(node('n10', 'a.cmd.pay', 'cmd'));
+    const snapshot = {
+      draft: { graph: 'base' }, domainNodes: { 'a.cmd.pay': {}, 'a.cmd.charge': {} }, domainEdges: {}, occurrences: [], renderedEdges: [],
+    } as unknown as VisualizationSnapshot;
+    const overlay = buildDiffOverlayForSnapshot({ baseSnapshot: withCharge(), afterSnapshot: after, snapshot });
+    expect(overlay.nodesByCanonicalId['a.cmd.pay']).toEqual({ status: 'changed', changeIds: ['node:a.cmd.charge'] });
+    expect(overlay.hiddenChanges.map(change => change.id)).toContain('node:a.cmd.pay');
+  });
+
   test('a second parallel link is still an addition', () => {
     const after = model();
     after.edges.push({ ...after.edges[0]!, id: 'e9' });

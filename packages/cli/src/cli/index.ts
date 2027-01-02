@@ -137,6 +137,7 @@ async function main() {
     console.log('  project init <name> [--path <repo-relative-dir>]  Create a new project');
     console.log('  project open [name] [--path <repo-relative-dir>]  Open an existing project');
     console.log('  project migrate --path <repo-relative-dir>         Copy active workspace to an embedded path');
+    console.log('  project migrate-ids [--apply]  Replace old sequential ids (preview unless --apply)');
     console.log('  ctx                       Show current context');
     console.log('  draft start --n <name>    Start a new draft');
     console.log('  cmd new <id>              Create a command node');

@@ -18,6 +18,7 @@ import {
   modelSnapshotForDraftGraph,
   stableJson,
 } from './projection';
+import { alignBaseToAfter } from './snapshot-alignment';
 
 type SchemaField = CommandField | EventField | ViewModelField;
 
@@ -181,9 +182,11 @@ export function buildDraftImpactAnalysis(draft: Draft): DraftImpactAnalysis {
     throw new Error(`Draft "${draft.id}" does not have a base model snapshot`);
   }
 
-  const baseSnapshot = modelSnapshotForDraftGraph(draft, 'base');
+  const originalBase = modelSnapshotForDraftGraph(draft, 'base');
   const afterSnapshot = modelSnapshotForDraftGraph(draft, 'after');
-  const snapshotDiff = diffModelSnapshots(baseSnapshot, afterSnapshot);
+  const snapshotDiff = diffModelSnapshots(originalBase, afterSnapshot);
+  // Change ids use the after model's names, so traverse a base that uses them too.
+  const baseSnapshot = alignBaseToAfter(originalBase, afterSnapshot).base;
   const schemaFieldChanges = collectSchemaFieldChanges(snapshotDiff);
   const seeds = collectSeeds(snapshotDiff, schemaFieldChanges);
   const views: Record<ImpactGraph, ImpactGraphView> = {

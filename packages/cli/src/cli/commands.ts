@@ -8,7 +8,7 @@ import { toEventModelingEdges } from '../domain/event-modeling-edges';
 import { createRoleNode } from '../domain/roles';
 import { buildGraph, getNeighbors, walkGraph, tracePath, toMermaid, NeighborResult, resolveNodeId, findRoots } from '../graph/graph-builder';
 import { lintCanonicalId } from '../validation/lint';
-import { validate } from '../validation/validate';
+import { DUPLICATE_ID_CODE, validate } from '../validation/validate';
 import { buildVisualizationSnapshot, VisualizationSnapshotError } from '../viewer-contract';
 import type { SnapshotDirection } from '../viewer-contract';
 import { renderLayoutAscii, renderLayoutTable } from '../terminal-viewer';
@@ -215,6 +215,47 @@ export function projectMigrate(ws: Workspace, requestedPath: string): CLIResult 
   }
 }
 
+export function projectMigrateIds(ws: Workspace, apply: boolean): CLIResult {
+  const command = 'em project migrate-ids';
+  const check = requireProject(ws);
+  if ('ok' in check && !check.ok) return check;
+  const projectId = ws.getManifest()!.id;
+  const openDraft = ws.listDrafts().find(draft => draft.status === 'open');
+  if (apply && openDraft) {
+    return errResult(command, 'DRAFT_OPEN', `Submit draft "${openDraft.id}" before migrating ids; it records the old ids`, {
+      projectId,
+      draftId: openDraft.id,
+    });
+  }
+  let plan: ReturnType<Workspace['migrateIds']>;
+  try {
+    plan = ws.migrateIds(apply);
+  } catch (error) {
+    if (error instanceof WorkspaceLayoutError) return workspaceLayoutErrorResult(command, error);
+    throw error;
+  }
+  if (plan.ambiguousRefs.length > 0) {
+    return errResult(
+      command,
+      'AMBIGUOUS_NODE_ID',
+      `Several nodes share an id that other files refer to: ${plan.ambiguousRefs.join(', ')}. Change those references to the canonical id in ${plan.ambiguousFiles.join(', ')}, then run again`,
+      { projectId, details: { nodeIds: plan.ambiguousRefs, files: plan.ambiguousFiles } },
+    );
+  }
+  const hasChanges = plan.changes.length > 0 || plan.updatedRefCount > 0;
+  const result = okResult(command, {
+    applied: apply && hasChanges,
+    changeCount: plan.changes.length,
+    updatedRefCount: plan.updatedRefCount,
+    changes: plan.changes,
+  }, { projectId });
+  if (plan.unresolvedRefs.length > 0) {
+    result.warnings.push(`No node has these ids, but the model refers to them: ${plan.unresolvedRefs.join(', ')}. Replace them with canonical ids.`);
+  }
+  if (!apply && hasChanges) result.warnings.push('Preview only. Run again with --apply to write these changes.');
+  return result;
+}
+
 export function ctx(ws: Workspace): CLIResult {
   const resolutionError = ws.getResolutionError();
   if (resolutionError) return workspaceLayoutErrorResult('em ctx', resolutionError);
@@ -336,11 +377,15 @@ export function submit(ws: Workspace, message: string): CLIResult {
     .map(n => ws.getViewModelSchema(n.canonicalId))
     .filter((schema): schema is import('../domain/types').ViewModelSchema => schema !== null);
   const validationErrors = validate(nodes, edges, vmSchemas, ws.listCommandSchemas(), ws.listEventSchemas());
-  if (validationErrors.length > 0) {
+  // Old sequential ids collide when Git branches merge. New ones cannot, and the
+  // repair needs the draft closed, so this must not block submitting it.
+  const duplicateIds = validationErrors.filter(e => e.code === DUPLICATE_ID_CODE);
+  const blockingErrors = validationErrors.filter(e => e.code !== DUPLICATE_ID_CODE);
+  if (blockingErrors.length > 0) {
     return errResult('em submit', 'VALIDATION_FAILED', 'Draft cannot be submitted until validation passes', {
       projectId: manifest.id,
       draftId: draft.id,
-      details: { errors: validationErrors.map(e => ({ code: e.code, message: e.message, details: e.details })) },
+      details: { errors: blockingErrors.map(e => ({ code: e.code, message: e.message, details: e.details })) },
     });
   }
   const semanticDiff = buildSemanticDiff(draft);
@@ -363,11 +408,11 @@ export function submit(ws: Workspace, message: string): CLIResult {
   ws.saveDraft(draft);
   ws.setActiveDraft('');
   ws.setCheckedOutRevision(revId);
-  return okResult('em submit', {
+  return withWarnings(okResult('em submit', {
     submittedDraftId: draft.id,
     newRevision: { id: revId, message },
     diff: { summary: semanticDiff.summary },
-  }, { projectId: manifest.id, draftId: draft.id, revisionId: revId });
+  }, { projectId: manifest.id, draftId: draft.id, revisionId: revId }), duplicateIds.map(e => e.message));
 }
 
 export function versions(ws: Workspace): CLIResult {

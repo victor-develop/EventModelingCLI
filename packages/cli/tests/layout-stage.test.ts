@@ -156,4 +156,19 @@ describe('stage assignment', () => {
     expect(result.find(o => o.occurrenceId === 'occ_section_a')!.stageIndex).toBe(4);
     expect(result.find(o => o.occurrenceId === 'occ_section_b')!.stageIndex).toBe(4);
   });
+
+  test.each([['occ_cmd'], ['occ_evt'], ['occ_ui']])('a flow that loops back stays compact when anchored at %s', (anchorId) => {
+    const occ = (id: string, nodeKind: Occurrence['nodeKind']): Occurrence => ({
+      occurrenceId: id, canonicalNodeId: id, nodeKind,
+      lane: 'event', stageIndex: 0, rowIndex: 0, displayRole: 'event',
+      branchClusterId: 'b1', lockLevel: 'free', x: 0, y: 0, width: 220, height: 56,
+    });
+    const occs = [occ('occ_cmd', 'cmd'), occ('occ_evt', 'evt'), occ('occ_view', 'viewModel'), occ('occ_ui', 'shared')];
+    const links = [['occ_cmd', 'occ_evt'], ['occ_evt', 'occ_view'], ['occ_view', 'occ_ui'], ['occ_ui', 'occ_cmd']]
+      .map(([fromOccId, toOccId]) => ({ fromOccId, toOccId }));
+
+    const stages = assignStages(occs, links as any, anchorId).map(o => o.stageIndex);
+
+    expect(Math.max(...stages)).toBeLessThanOrEqual(7);
+  });
 });

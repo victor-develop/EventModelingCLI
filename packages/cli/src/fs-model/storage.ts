@@ -12,7 +12,15 @@ export function readYamlFile<T>(filePath: string): T | null {
 export function writeYamlFile(filePath: string, data: unknown): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(filePath, stringifyYaml(data), 'utf-8');
+  // Write beside the target and rename, so an interruption never leaves half a file.
+  const tempPath = path.join(dir, `.tmp-${process.pid}`);
+  try {
+    fs.writeFileSync(tempPath, stringifyYaml(data), 'utf-8');
+    fs.renameSync(tempPath, filePath);
+  } catch (error) {
+    fs.rmSync(tempPath, { force: true });
+    throw error;
+  }
 }
 
 export function listYamlFiles(dirPath: string): string[] {

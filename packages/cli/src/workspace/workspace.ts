@@ -1,9 +1,12 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import {
   Node, Edge, ProjectManifest, Revision, Draft, Proposal,
   CommandSchema, EventSchema, ViewModelSchema, ContextState,
 } from '../domain/types';
+import { createEntityId } from '../domain/ids';
+import { IdMigrationPlan, planIdMigration } from '../domain/id-migration';
 import { readYamlFile, writeYamlFile, listYamlFiles, deleteFile } from '../fs-model/storage';
 import {
   manifestPath, nodePath, edgePath, schemaPath, viewModelSchemaPath,
@@ -236,17 +239,11 @@ export class Workspace {
   }
 
   generateNodeId(): string {
-    const m = this.getManifest()!;
-    const n = m.nodeCounter + 1;
-    this.updateManifest({ nodeCounter: n });
-    return `node_${n}`;
+    return createEntityId('node');
   }
 
   generateEdgeId(): string {
-    const m = this.getManifest()!;
-    const n = m.edgeCounter + 1;
-    this.updateManifest({ edgeCounter: n });
-    return `edge_${n}`;
+    return createEntityId('edge');
   }
 
   generateRevisionId(): string {
@@ -264,10 +261,90 @@ export class Workspace {
   }
 
   generateProposalId(): string {
-    const m = this.getManifest()!;
-    const n = m.proposalCounter + 1;
-    this.updateManifest({ proposalCounter: n });
-    return `proposal_${String(n).padStart(3, '0')}`;
+    return createEntityId('proposal');
+  }
+
+  /**
+   * Replace sequential and duplicated ids. Without `apply` nothing is written.
+   * Nodes go last, so an interrupted run can still resolve old references.
+   */
+  migrateIds(apply: boolean): IdMigrationPlan & { ambiguousFiles: string[] } {
+    const dir = this.getProjectDir();
+    if (!dir) throw new Error('No active project');
+    const load = <T>(subdir: string): Array<{ file: string; entity: T }> => (
+      listYamlFiles(projectDirectoryPath(dir, subdir)).map((file) => {
+        let entity: T | null = null;
+        try {
+          entity = readYamlFile<T>(file);
+        } catch {
+          // Reported below with the file name, e.g. for leftover merge conflict markers.
+        }
+        if (!entity || typeof entity !== 'object') {
+          throw new WorkspaceLayoutError('WORKSPACE_FILE_INVALID', `File is empty or not valid YAML: ${path.relative(dir, file)}`, file);
+        }
+        return { file, entity };
+      })
+    );
+    const nodes = load<Node>('nodes');
+    const edges = load<Edge>('edges');
+    const proposals = load<Proposal>('proposals');
+    const viewModelSchemas = load<ViewModelSchema>('view-model-schemas');
+    const schemas = load<CommandSchema | EventSchema>('schemas');
+    const entitiesOf = <T>(items: Array<{ entity: T }>): T[] => items.map(item => item.entity);
+    const commandSchemas = schemas.filter((item): item is { file: string; entity: CommandSchema } => hasStringProperty(item.entity, 'commandNodeId'));
+    const eventSchemas = schemas.filter((item): item is { file: string; entity: EventSchema } => hasStringProperty(item.entity, 'eventNodeId'));
+    const names = new Set<string>();
+    for (const { file, entity } of nodes) {
+      if (names.has(entity.canonicalId)) {
+        throw new WorkspaceLayoutError('DUPLICATE_CANONICAL_ID', `Two node files use the canonical id "${entity.canonicalId}". Keep one of them, then run again`, file);
+      }
+      names.add(entity.canonicalId);
+    }
+    const misfiled = new Set<{ id: string }>([...edges, ...proposals]
+      .filter(({ file, entity }) => path.basename(file) !== `${entity.id}.yaml`)
+      .map(({ entity }) => entity));
+    const plan = planIdMigration({
+      nodes: entitiesOf(nodes),
+      edges: entitiesOf(edges),
+      commandSchemas: entitiesOf(commandSchemas),
+      eventSchemas: entitiesOf(eventSchemas),
+      viewModelSchemas: entitiesOf(viewModelSchemas),
+      proposals: entitiesOf(proposals),
+    }, entity => misfiled.has(entity));
+    const ambiguousFiles = [...nodes, ...edges, ...proposals, ...viewModelSchemas, ...schemas]
+      .filter(({ entity }) => {
+        const text = JSON.stringify({ ...entity, id: undefined });
+        return plan.ambiguousRefs.some(id => text.includes(JSON.stringify(id)));
+      })
+      .map(({ file }) => path.relative(dir, file));
+    const result = { ...plan, ambiguousFiles };
+    if (!apply || plan.ambiguousRefs.length > 0) return result;
+
+    const write = <T>(
+      before: Array<{ file: string; entity: T }>,
+      after: T[],
+      newFileFor: (before: T, after: T) => string | null = () => null,
+    ): void => {
+      const targets = new Set<string>();
+      before.forEach(({ file, entity }, index) => {
+        const next = after[index]!;
+        const target = newFileFor(entity, next) ?? file;
+        targets.add(target);
+        if (target !== file || !isDeepStrictEqual(entity, next)) writeYamlFile(target, next);
+      });
+      // Remove old files only once everything is written, and never one just written.
+      // Misfiled ones go last: a leftover is recognized and removed by the next run.
+      const old = before.filter(({ file }) => !targets.has(file));
+      for (const { file, entity } of old) if (!misfiled.has(entity as { id: string })) deleteFile(file);
+      for (const { file } of old) deleteFile(file);
+    };
+    write(edges, plan.model.edges, (old, next) => (old.id === next.id ? null : edgePath(dir, next.id)));
+    write(proposals, plan.model.proposals, (old, next) => (old.id === next.id ? null : proposalPath(dir, next.id)));
+    write(viewModelSchemas, plan.model.viewModelSchemas);
+    write(commandSchemas, plan.model.commandSchemas);
+    write(eventSchemas, plan.model.eventSchemas);
+    write(nodes, plan.model.nodes);
+    return result;
   }
 
   saveNode(node: Node): void {

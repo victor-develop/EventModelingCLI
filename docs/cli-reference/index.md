@@ -137,6 +137,8 @@ All commands should return a consistent top-level envelope.
 
 [em project open](em-project-open.md)
 
+[em project migrate-ids](em-project-migrate-ids.md)
+
 [em ctx](em-ctx.md)
 
 [em draft start](em-draft-start.md)

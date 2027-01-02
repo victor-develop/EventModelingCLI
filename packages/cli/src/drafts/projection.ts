@@ -13,6 +13,7 @@ import {
   ViewModelSchema,
 } from '../domain/types';
 import type { Workspace } from '../workspace/workspace';
+import { alignBaseToAfter } from './snapshot-alignment';
 
 export type ModelEntityKind = 'node' | 'edge' | 'commandSchema' | 'eventSchema' | 'viewModelSchema' | 'proposal';
 
@@ -128,10 +129,14 @@ export function compareModelSnapshots(expected: ModelSnapshot, actual: ModelSnap
 }
 
 export function diffModelSnapshots(baseSnapshot: ModelSnapshot, afterSnapshot: ModelSnapshot): ModelSnapshotDiff {
-  const base = normalizeModelSnapshot(baseSnapshot);
   const after = normalizeModelSnapshot(afterSnapshot);
+  const { base, renamedFrom } = alignBaseToAfter(normalizeModelSnapshot(baseSnapshot), after);
+  const withBaseName = (node: Node): Node => ({
+    ...node,
+    canonicalId: renamedFrom.get(node.canonicalId) ?? node.canonicalId,
+  });
   return {
-    nodes: diffEntityList('node', base.nodes, after.nodes, nodeId),
+    nodes: diffEntityList('node', base.nodes, after.nodes, nodeId, withBaseName),
     edges: diffEntityList('edge', base.edges, after.edges, edgeId),
     commandSchemas: diffEntityList('commandSchema', base.commandSchemas, after.commandSchemas, commandSchemaId),
     eventSchemas: diffEntityList('eventSchema', base.eventSchemas, after.eventSchemas, eventSchemaId),
@@ -141,8 +146,8 @@ export function diffModelSnapshots(baseSnapshot: ModelSnapshot, afterSnapshot: M
 }
 
 export function mergeBaseAndAfterForCompare(baseSnapshot: ModelSnapshot, afterSnapshot: ModelSnapshot): ModelSnapshot {
-  const base = normalizeModelSnapshot(baseSnapshot);
   const after = normalizeModelSnapshot(afterSnapshot);
+  const { base } = alignBaseToAfter(normalizeModelSnapshot(baseSnapshot), after);
   return normalizeModelSnapshot({
     nodes: mergeEntityList(base.nodes, after.nodes, nodeId),
     edges: mergeEntityList(base.edges, after.edges, edgeId),
@@ -255,8 +260,9 @@ function diffEntityList<T>(
   baseItems: T[],
   afterItems: T[],
   idFor: (item: T) => string,
+  originalOf: (baseItem: T) => T = item => item,
 ): SnapshotEntityDiff[] {
-  const baseById = new Map(baseItems.map(item => [idFor(item), item]));
+  const baseById = new Map(baseItems.map(item => [idFor(item), originalOf(item)]));
   const afterById = new Map(afterItems.map(item => [idFor(item), item]));
   const ids = new Set([...baseById.keys(), ...afterById.keys()]);
   const diffs: SnapshotEntityDiff[] = [];

@@ -8,14 +8,17 @@ import type {
   VisualizationSnapshot,
 } from '../viewer-contract/types';
 import { redactDiffValue } from '../viewer-contract/redaction';
-import { diffModelSnapshots, stableJson, type SnapshotEntityDiff } from './projection';
+import { diffModelSnapshots, normalizeModelSnapshot, stableJson, type SnapshotEntityDiff } from './projection';
+import { alignBaseToAfter } from './snapshot-alignment';
 
 export function buildDiffOverlayForSnapshot(args: {
   baseSnapshot: ModelSnapshot;
   afterSnapshot: ModelSnapshot;
   snapshot: VisualizationSnapshot;
 }): DiffOverlay {
-  const changes = buildViewerDiffChanges(args.baseSnapshot, args.afterSnapshot);
+  const changes = args.snapshot.draft?.graph === 'base'
+    ? withBaseTargets(buildViewerDiffChanges(args.baseSnapshot, args.afterSnapshot), args.baseSnapshot, args.afterSnapshot)
+    : buildViewerDiffChanges(args.baseSnapshot, args.afterSnapshot);
   const nodesByCanonicalId: Record<string, DiffMarker> = {};
   const edgesById: Record<string, DiffMarker> = {};
 
@@ -58,6 +61,23 @@ export function buildDiffOverlayForSnapshot(args: {
   };
 }
 
+/** The base graph draws nodes and edges under their old names, so point changes at those. */
+function withBaseTargets(
+  changes: ViewerDiffChange[],
+  baseSnapshot: ModelSnapshot,
+  afterSnapshot: ModelSnapshot,
+): ViewerDiffChange[] {
+  const { renamedFrom, edgeIdFrom } = alignBaseToAfter(
+    normalizeModelSnapshot(baseSnapshot),
+    normalizeModelSnapshot(afterSnapshot),
+  );
+  return changes.map(change => ({
+    ...change,
+    targetNodeId: change.targetNodeId && (renamedFrom.get(change.targetNodeId) ?? change.targetNodeId),
+    targetEdgeId: change.targetEdgeId && (edgeIdFrom.get(change.targetEdgeId) ?? change.targetEdgeId),
+  }));
+}
+
 function isChangeVisible(
   change: ViewerDiffChange,
   visibleNodeIds: Set<string>,
@@ -79,10 +99,15 @@ export function buildViewerDiffChanges(
   const afterNodes = new Map(afterSnapshot.nodes.map(node => [node.canonicalId, node]));
   const baseEdges = new Map(baseSnapshot.edges.map(edge => [edge.id, edge]));
   const afterEdges = new Map(afterSnapshot.edges.map(edge => [edge.id, edge]));
+  const labels = new Map([...baseSnapshot.nodes, ...afterSnapshot.nodes].flatMap(node => [
+    [node.id, node.displayName],
+    [node.canonicalId, node.displayName],
+  ] as const));
+  const nodeLabel = (ref: string): string => labels.get(ref) || ref;
 
   return [
     ...diff.nodes.map(change => nodeChange(change, baseNodes, afterNodes)),
-    ...diff.edges.map(change => edgeChange(change, baseEdges, afterEdges)),
+    ...diff.edges.map(change => edgeChange(change, baseEdges, afterEdges, nodeLabel)),
     ...diff.commandSchemas.map(change => schemaChange(change, 'command', 'command')),
     ...diff.eventSchemas.map(change => schemaChange(change, 'event', 'event')),
     ...diff.viewModelSchemas.map(change => schemaChange(change, 'viewModel', 'view model')),
@@ -96,11 +121,15 @@ function nodeChange(
   afterNodes: Map<string, Node>,
 ): ViewerDiffChange {
   const node = afterNodes.get(change.id) ?? baseNodes.get(change.id);
+  const oldName = (change.before as Node | undefined)?.canonicalId;
+  const action = oldName && oldName !== change.id && change.status === 'changed'
+    ? `renamed from ${oldName}`
+    : change.status;
   return withDiffDetails(change, {
     id: `node:${change.id}`,
     entityType: 'node',
     status: change.status,
-    title: `${node?.displayName ?? change.id} node ${change.status}`,
+    title: `${node?.displayName ?? change.id} node ${action}`,
     targetNodeId: change.id,
   });
 }
@@ -109,13 +138,15 @@ function edgeChange(
   change: SnapshotEntityDiff,
   baseEdges: Map<string, Edge>,
   afterEdges: Map<string, Edge>,
+  nodeLabel: (ref: string) => string,
 ): ViewerDiffChange {
   const edge = afterEdges.get(change.id) ?? baseEdges.get(change.id);
+  const label = edge ? `${nodeLabel(edge.fromNodeId)} → ${nodeLabel(edge.toNodeId)}` : change.id;
   return withDiffDetails(change, {
     id: `edge:${change.id}`,
     entityType: 'edge',
     status: change.status,
-    title: `${edge?.type ?? 'edge'} ${change.id} ${change.status}`,
+    title: `${label} link ${change.status}`,
     targetNodeId: edge?.fromNodeId,
     targetEdgeId: change.id,
   });
@@ -222,6 +253,8 @@ function diffValueFields(before: unknown, after: unknown, path = ''): ViewerDiff
     });
   }
 
+  if (isFieldList(before) && isFieldList(after)) return diffFieldLists(before, after, path);
+
   if (Array.isArray(before) && Array.isArray(after)) {
     const maxLength = Math.max(before.length, after.length);
     const changes: ViewerDiffFieldChange[] = [];
@@ -244,6 +277,41 @@ function diffValueFields(before: unknown, after: unknown, path = ''): ViewerDiff
     before,
     after,
   }];
+}
+
+type FieldList = Array<Record<string, unknown> & { fieldId: string }>;
+
+function isFieldList(value: unknown): value is FieldList {
+  return Array.isArray(value)
+    && value.every(item => isPlainRecord(item) && typeof item.fieldId === 'string')
+    && new Set(value.map(item => item.fieldId)).size === value.length;
+}
+
+/**
+ * Schema fields are matched by fieldId, not position. Paths use the after index,
+ * or the before index for a removed field.
+ */
+function diffFieldLists(before: FieldList, after: FieldList, path: string): ViewerDiffFieldChange[] {
+  const beforeById = new Map(before.map(field => [field.fieldId, field]));
+  const afterIds = new Set(after.map(field => field.fieldId));
+  const changes: ViewerDiffFieldChange[] = [];
+
+  after.forEach((field, index) => {
+    const previous = beforeById.get(field.fieldId);
+    const fieldPath = `${path}[${index}]`;
+    if (previous) changes.push(...diffValueFields(previous, field, fieldPath));
+    else changes.push({ path: fieldPath, status: 'added', after: field });
+  });
+  before.forEach((field, index) => {
+    if (!afterIds.has(field.fieldId)) changes.push({ path: `${path}[${index}]`, status: 'removed', before: field });
+  });
+
+  const keptBefore = before.map(field => field.fieldId).filter(id => afterIds.has(id));
+  const keptAfter = after.map(field => field.fieldId).filter(id => beforeById.has(id));
+  if (stableJson(keptBefore) !== stableJson(keptAfter)) {
+    changes.push({ path: `${path} order`, status: 'changed', before: keptBefore, after: keptAfter });
+  }
+  return changes;
 }
 
 function collectValueFields(

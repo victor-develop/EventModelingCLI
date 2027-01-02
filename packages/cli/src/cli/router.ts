@@ -17,14 +17,18 @@ export interface RouteCommandOptions {
   mutationAcknowledgement?: EventEvolutionAcknowledgement;
 }
 
+/** Documented short flags. Anything else starting with one dash stays positional. */
+const SHORT_FLAGS: Record<string, string> = { '-m': 'm', '-n': 'n' };
+
 export function parseArgs(args: string[]): ParsedArgs {
   const positional: string[] = [];
   const flags: Record<string, string | boolean> = {};
   let i = 0;
   while (i < args.length) {
     const arg = args[i]!;
-    if (arg.startsWith('--')) {
-      const key = arg.slice(2);
+    const shortFlag = Object.hasOwn(SHORT_FLAGS, arg) ? SHORT_FLAGS[arg] : undefined;
+    if (shortFlag || arg.startsWith('--')) {
+      const key = shortFlag ?? arg.slice(2);
       const next = args[i + 1];
       if (next && !next.startsWith('--')) {
         flags[key] = next;
@@ -169,6 +173,7 @@ function routeCommandInner(ws: Workspace, rawArgs: string[], options: RouteComma
     case 'project': {
       if (subgroup === 'init') return cmd.projectInit(ws, positional.slice(2).join(' '), fs(flags, 'path') || undefined);
       if (subgroup === 'open') return cmd.projectOpen(ws, positional[2] ?? '', fs(flags, 'path') || undefined);
+      if (subgroup === 'migrate-ids') return cmd.projectMigrateIds(ws, fb(flags, 'apply'));
       if (subgroup === 'migrate') return cmd.projectMigrate(ws, fs(flags, 'path'));
       break;
     }

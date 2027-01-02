@@ -4,6 +4,8 @@ import {
   Node, Edge, ProjectManifest, Revision, Draft, Proposal,
   CommandSchema, EventSchema, ViewModelSchema, ContextState,
 } from '../domain/types';
+import { createEntityId } from '../domain/ids';
+import { IdMigrationPlan, planIdMigration } from '../domain/id-migration';
 import { readYamlFile, writeYamlFile, listYamlFiles, deleteFile } from '../fs-model/storage';
 import {
   manifestPath, nodePath, edgePath, schemaPath, viewModelSchemaPath,
@@ -236,17 +238,11 @@ export class Workspace {
   }
 
   generateNodeId(): string {
-    const m = this.getManifest()!;
-    const n = m.nodeCounter + 1;
-    this.updateManifest({ nodeCounter: n });
-    return `node_${n}`;
+    return createEntityId('node');
   }
 
   generateEdgeId(): string {
-    const m = this.getManifest()!;
-    const n = m.edgeCounter + 1;
-    this.updateManifest({ edgeCounter: n });
-    return `edge_${n}`;
+    return createEntityId('edge');
   }
 
   generateRevisionId(): string {
@@ -264,10 +260,58 @@ export class Workspace {
   }
 
   generateProposalId(): string {
-    const m = this.getManifest()!;
-    const n = m.proposalCounter + 1;
-    this.updateManifest({ proposalCounter: n });
-    return `proposal_${String(n).padStart(3, '0')}`;
+    return createEntityId('proposal');
+  }
+
+  /**
+   * Replace sequential and duplicated ids. Without `apply` nothing is written.
+   * Nodes go last, so an interrupted run can still resolve old references.
+   */
+  migrateIds(apply: boolean): IdMigrationPlan {
+    const dir = this.getProjectDir();
+    if (!dir) throw new Error('No active project');
+    const load = <T>(subdir: string): Array<{ file: string; entity: T }> => (
+      listYamlFiles(projectDirectoryPath(dir, subdir)).flatMap((file) => {
+        const entity = readYamlFile<T>(file);
+        return entity === null ? [] : [{ file, entity }];
+      })
+    );
+    const nodes = load<Node>('nodes');
+    const edges = load<Edge>('edges');
+    const proposals = load<Proposal>('proposals');
+    const viewModelSchemas = load<ViewModelSchema>('view-model-schemas');
+    const schemas = load<CommandSchema | EventSchema>('schemas');
+    const entitiesOf = <T>(items: Array<{ entity: T }>): T[] => items.map(item => item.entity);
+    const commandSchemas = schemas.filter((item): item is { file: string; entity: CommandSchema } => hasStringProperty(item.entity, 'commandNodeId'));
+    const eventSchemas = schemas.filter((item): item is { file: string; entity: EventSchema } => hasStringProperty(item.entity, 'eventNodeId'));
+    const plan = planIdMigration({
+      nodes: entitiesOf(nodes),
+      edges: entitiesOf(edges),
+      commandSchemas: entitiesOf(commandSchemas),
+      eventSchemas: entitiesOf(eventSchemas),
+      viewModelSchemas: entitiesOf(viewModelSchemas),
+      proposals: entitiesOf(proposals),
+    });
+    if (!apply || plan.changes.length === 0 || plan.ambiguousRefs.length > 0) return plan;
+
+    const write = <T>(
+      before: Array<{ file: string; entity: T }>,
+      after: T[],
+      newFileFor: (before: T, after: T) => string | null = () => null,
+    ): void => before.forEach(({ file, entity }, index) => {
+      const next = after[index]!;
+      const newFile = newFileFor(entity, next) ?? file;
+      if (newFile === file && JSON.stringify(entity) === JSON.stringify(next)) return;
+      writeYamlFile(newFile, next);
+      if (newFile !== file) deleteFile(file);
+    });
+    write(edges, plan.model.edges, (old, next) => (old.id === next.id ? null : edgePath(dir, next.id)));
+    write(proposals, plan.model.proposals, (old, next) => (old.id === next.id ? null : proposalPath(dir, next.id)));
+    write(viewModelSchemas, plan.model.viewModelSchemas);
+    write(commandSchemas, plan.model.commandSchemas);
+    write(eventSchemas, plan.model.eventSchemas);
+    write(nodes, plan.model.nodes);
+    return plan;
   }
 
   saveNode(node: Node): void {

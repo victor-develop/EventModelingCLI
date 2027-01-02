@@ -98,6 +98,10 @@ export interface ProjectManifest {
   name: string;
   description?: string;
   headRevisionId: string | null;
+  /**
+   * Node, edge and proposal ids no longer come from these counters. They stay in
+   * the file so an older CLI can still write to the project without reusing ids.
+   */
   nodeCounter: number;
   edgeCounter: number;
   revisionCounter: number;

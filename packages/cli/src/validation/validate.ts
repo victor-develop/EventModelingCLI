@@ -7,6 +7,8 @@ export interface ValidationError {
   details: Record<string, unknown>;
 }
 
+export const DUPLICATE_ID_CODE = 'EMV-002';
+
 export function validate(
   nodes: Node[],
   edges: Edge[],
@@ -17,6 +19,22 @@ export function validate(
   const errors: ValidationError[] = [];
   const graph = buildGraph(nodes, edges);
   const eventSchemasByNodeId = indexEventSchemas(graph, eventSchemas);
+
+  for (const [entityType, entities] of [['node', nodes], ['edge', edges]] as const) {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const { id } of entities) {
+      if (seen.has(id)) duplicates.add(id);
+      seen.add(id);
+    }
+    for (const id of duplicates) {
+      errors.push({
+        code: DUPLICATE_ID_CODE,
+        message: `Several ${entityType}s share the id "${id}". Run em project migrate-ids to repair it`,
+        details: { entityType, id },
+      });
+    }
+  }
 
   for (const schema of commandSchemas) {
     const envelope = validateDataSchemaEnvelope(errors, graph, schema, 'command');

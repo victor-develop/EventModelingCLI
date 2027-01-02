@@ -157,21 +157,26 @@ describe('em project migrate-ids', () => {
       expected.em('project', 'migrate-ids', '--apply');
       expect(expected.ws.listEdges()).toHaveLength(2);
 
-      const { ws, em } = setup(id);
-      let left = 1;
-      const spy = jest.spyOn(require('node:fs'), 'renameSync').mockImplementation((...args: unknown[]) => {
-        if (left === 0) throw new Error('killed');
-        left -= 1;
-        return fs.copyFileSync(args[0] as string, args[1] as string);
-      });
-      try {
-        expect(() => ws.migrateIds(true)).toThrow('killed');
-      } finally {
-        spy.mockRestore();
+      for (const [method, calls] of [['renameSync', 2], ['unlinkSync', 2]] as const) {
+        for (let done = 0; done < calls; done += 1) {
+          const { ws, em } = setup(id);
+          const original = fs[method] as (...args: unknown[]) => void;
+          let left = done;
+          const spy = jest.spyOn(require('node:fs'), method).mockImplementation((...args: unknown[]) => {
+            if (left === 0) throw new Error('killed');
+            left -= 1;
+            return original(...args);
+          });
+          try {
+            expect(() => ws.migrateIds(true)).toThrow('killed');
+          } finally {
+            spy.mockRestore();
+          }
+          expect(em('project', 'migrate-ids', '--apply').ok).toBe(true);
+          expect(ws.listEdges()).toEqual(expected.ws.listEdges());
+          for (const item of ws.listEdges()) expect(ws.getEdge(item.id)).toEqual(item);
+        }
       }
-      expect(em('project', 'migrate-ids', '--apply').ok).toBe(true);
-      expect(ws.listEdges()).toEqual(expected.ws.listEdges());
-      for (const item of ws.listEdges()) expect(ws.getEdge(item.id)).toEqual(item);
     }
   });
 
@@ -192,10 +197,29 @@ describe('em project migrate-ids', () => {
     expect(ws.listEdges().filter(item => item.fromNodeId === pay)).toHaveLength(3);
   });
 
+  test('does not guess when an old id belonged to nodes on two branches', () => {
+    for (const secondIsMigrated of [true, false]) {
+      const { ws, em } = project();
+      ws.saveNode(node('node_7', 'shop.cmd.refund'));
+      em('project', 'migrate-ids', '--apply');
+      ws.saveNode(node('node_7', 'shop.cmd.apple'));
+      if (secondIsMigrated) em('project', 'migrate-ids', '--apply');
+      ws.saveEdge(edge('edge_9', 'node_7', 'shop.evt.x'));
+      const before = JSON.stringify(currentModelSnapshot(ws));
+      expect(em('project', 'migrate-ids', '--apply').error).toMatchObject({
+        code: 'AMBIGUOUS_NODE_ID',
+        details: { nodeIds: ['node_7'], files: ['edges/edge_9.yaml'] },
+      });
+      expect(JSON.stringify(currentModelSnapshot(ws))).toBe(before);
+    }
+  });
+
   test('stops on an empty file or a duplicated canonical id', () => {
     const { ws, em } = legacyProject();
     const copy = path.join(ws.getProjectDir()!, 'nodes', 'copy.yaml');
     fs.writeFileSync(copy, '');
+    expect(em('project', 'migrate-ids').error?.code).toBe('WORKSPACE_FILE_INVALID');
+    fs.writeFileSync(copy, '<<<<<<< HEAD\nid: a\n=======\nid: b\n>>>>>>> x\n');
     expect(em('project', 'migrate-ids').error?.code).toBe('WORKSPACE_FILE_INVALID');
     writeYamlFile(copy, node('node_7', 'shop.cmd.pay'));
     expect(em('project', 'migrate-ids', '--apply').error?.code).toBe('DUPLICATE_CANONICAL_ID');

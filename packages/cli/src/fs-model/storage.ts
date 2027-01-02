@@ -13,7 +13,7 @@ export function writeYamlFile(filePath: string, data: unknown): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   // Write beside the target and rename, so an interruption never leaves half a file.
-  const tempPath = path.join(dir, `.${path.basename(filePath)}.${process.pid}.tmp`);
+  const tempPath = path.join(dir, `.tmp-${process.pid}`);
   try {
     fs.writeFileSync(tempPath, stringifyYaml(data), 'utf-8');
     fs.renameSync(tempPath, filePath);

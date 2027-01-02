@@ -1,5 +1,10 @@
 import type { ModelSnapshot } from './types';
 
+/** Hand-edited YAML can lack a list; leave it as it is, so validation can report it. */
+function mapList<T>(list: T[], fn: (item: T) => T): T[] {
+  return Array.isArray(list) ? list.map(fn) : list;
+}
+
 /**
  * Rewrite every reference to a node, by id or canonicalId, across a model.
  * An entity's own id and canonicalId are left alone, and so are `meta` and text.
@@ -23,20 +28,22 @@ export function mapNodeRefs(model: ModelSnapshot, ref: (value: string) => string
     viewModelSchemas: model.viewModelSchemas.map(schema => ({
       ...schema,
       viewModelNodeId: ref(schema.viewModelNodeId),
-      fields: schema.fields.map(field => (field.source?.eventNodeId
+      fields: mapList(schema.fields, field => (field?.source?.eventNodeId
         ? { ...field, source: { ...field.source, eventNodeId: ref(field.source.eventNodeId) } }
         : field)),
     })),
     proposals: model.proposals.map(proposal => ({
       ...proposal,
       storyId: ref(proposal.storyId),
-      candidateRootCommandIds: proposal.candidateRootCommandIds.map(ref),
-      resolvedSubgraph: {
-        coreNodes: proposal.resolvedSubgraph.coreNodes.map(ref),
-        interfaceNodes: proposal.resolvedSubgraph.interfaceNodes.map(ref),
-        boundaryNodes: proposal.resolvedSubgraph.boundaryNodes.map(ref),
+      candidateRootCommandIds: mapList(proposal.candidateRootCommandIds, ref),
+      resolvedSubgraph: proposal.resolvedSubgraph && {
+        coreNodes: mapList(proposal.resolvedSubgraph.coreNodes, ref),
+        interfaceNodes: mapList(proposal.resolvedSubgraph.interfaceNodes, ref),
+        boundaryNodes: mapList(proposal.resolvedSubgraph.boundaryNodes, ref),
       },
-      overrides: proposal.overrides.map(override => ({ ...override, path: override.path.map(ref) })),
+      overrides: mapList(proposal.overrides, override => (
+        override ? { ...override, path: mapList(override.path, ref) } : override
+      )),
     })),
   };
 }

@@ -273,9 +273,14 @@ export class Workspace {
     if (!dir) throw new Error('No active project');
     const load = <T>(subdir: string): Array<{ file: string; entity: T }> => (
       listYamlFiles(projectDirectoryPath(dir, subdir)).map((file) => {
-        const entity = readYamlFile<T>(file);
+        let entity: T | null = null;
+        try {
+          entity = readYamlFile<T>(file);
+        } catch {
+          // Reported below with the file name, e.g. for leftover merge conflict markers.
+        }
         if (!entity || typeof entity !== 'object') {
-          throw new WorkspaceLayoutError('WORKSPACE_FILE_INVALID', `File is empty or not a YAML object: ${path.relative(dir, file)}`, file);
+          throw new WorkspaceLayoutError('WORKSPACE_FILE_INVALID', `File is empty or not valid YAML: ${path.relative(dir, file)}`, file);
         }
         return { file, entity };
       })
@@ -328,7 +333,10 @@ export class Workspace {
         if (target !== file || !isDeepStrictEqual(entity, next)) writeYamlFile(target, next);
       });
       // Remove old files only once everything is written, and never one just written.
-      for (const { file } of before) if (!targets.has(file)) deleteFile(file);
+      // Misfiled ones go last: a leftover is recognized and removed by the next run.
+      const old = before.filter(({ file }) => !targets.has(file));
+      for (const { file, entity } of old) if (!misfiled.has(entity as { id: string })) deleteFile(file);
+      for (const { file } of old) deleteFile(file);
     };
     write(edges, plan.model.edges, (old, next) => (old.id === next.id ? null : edgePath(dir, next.id)));
     write(proposals, plan.model.proposals, (old, next) => (old.id === next.id ? null : proposalPath(dir, next.id)));

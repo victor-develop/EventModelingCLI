@@ -135,6 +135,14 @@ describe('matching entities between two snapshots', () => {
     expect(overlay.hiddenChanges.map(change => change.id)).toContain('node:a.cmd.pay');
   });
 
+  test('incomplete hand-written entities do not break the diff or impact', () => {
+    const base = model();
+    base.viewModelSchemas = [{ viewModelNodeId: 'a.view.order' }] as never;
+    base.proposals = [{ id: 'p1', storyId: 's' }] as never;
+    expect(buildViewerDiffChanges(base, rename('a.evt.paid', 'a.evt.settled', base))).toHaveLength(1);
+    expect(() => buildDraftImpactAnalysis(draftFor(base))).not.toThrow();
+  });
+
   test('a second parallel link is still an addition', () => {
     const after = model();
     after.edges.push({ ...after.edges[0]!, id: 'e9' });

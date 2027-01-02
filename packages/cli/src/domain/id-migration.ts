@@ -17,7 +17,7 @@ export interface IdMigrationPlan {
   changes: IdChange[];
   /** How many references to nodes are rewritten. */
   updatedRefCount: number;
-  /** Node ids that several nodes share and something refers to, so the target is unknown. */
+  /** Referenced node ids that several nodes have, or had before migration, so the target is unknown. */
   ambiguousRefs: string[];
   /** Old node ids that are referred to but belong to no node. */
   unresolvedRefs: string[];
@@ -48,23 +48,26 @@ export function planIdMigration(
     return to;
   });
 
-  const nodeIdMap = new Map(model.nodes.map((node, index) => [node.id, newNodeIds[index]!]));
   const ambiguousRefs = new Set<string>();
   const unresolvedRefs = new Set<string>();
+  const resolved = new Map<string, string>();
+  const resolveRef = (value: string): string => {
+    const isOldId = isSequentialId(value);
+    // Old ids repeat across branches, so besides the node holding this id, count
+    // every migrated node that used to hold it. Guessing would link the wrong one.
+    const candidates = newNodeIds.filter((_, index) => {
+      const node = model.nodes[index]!;
+      return node.id === value || (isOldId && node.id === derivedNodeId(value, node));
+    });
+    if (candidates.length > 1) ambiguousRefs.add(value);
+    if (candidates.length === 0 && isOldId) unresolvedRefs.add(value);
+    return candidates.length === 1 ? candidates[0]! : value;
+  };
   let updatedRefCount = 0;
   const mapped = mapNodeRefs(model, (value) => {
     if (names.has(value)) return value;
-    if ((nodeIds.get(value) ?? 0) > 1) {
-      ambiguousRefs.add(value);
-      return value;
-    }
-    if (!nodeIdMap.has(value) && /^node_\d+$/.test(value)) {
-      // The node may have been migrated on another branch: recompute what it would have become.
-      const migrated = model.nodes.find(node => node.id === derivedNodeId(value, node));
-      if (migrated) nodeIdMap.set(value, migrated.id);
-      else unresolvedRefs.add(value);
-    }
-    const next = nodeIdMap.get(value) ?? value;
+    if (!resolved.has(value)) resolved.set(value, resolveRef(value));
+    const next = resolved.get(value)!;
     if (next !== value) updatedRefCount += 1;
     return next;
   });

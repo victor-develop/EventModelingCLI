@@ -37,6 +37,7 @@ export function mapNodeRefs(model: ModelSnapshot, ref: (value: string) => string
       storyId: ref(proposal.storyId),
       candidateRootCommandIds: mapList(proposal.candidateRootCommandIds, ref),
       resolvedSubgraph: proposal.resolvedSubgraph && {
+        ...proposal.resolvedSubgraph,
         coreNodes: mapList(proposal.resolvedSubgraph.coreNodes, ref),
         interfaceNodes: mapList(proposal.resolvedSubgraph.interfaceNodes, ref),
         boundaryNodes: mapList(proposal.resolvedSubgraph.boundaryNodes, ref),

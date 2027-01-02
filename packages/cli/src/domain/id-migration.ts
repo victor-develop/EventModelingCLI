@@ -57,7 +57,7 @@ export function planIdMigration(
     // every migrated node that used to hold it. Guessing would link the wrong one.
     const candidates = newNodeIds.filter((_, index) => {
       const node = model.nodes[index]!;
-      return node.id === value || (isOldId && node.id === derivedNodeId(value, node));
+      return node.id === value || (isOldId && !isSequentialId(node.id) && node.id === derivedNodeId(value, node));
     });
     if (candidates.length > 1) ambiguousRefs.add(value);
     if (candidates.length === 0 && isOldId) unresolvedRefs.add(value);
